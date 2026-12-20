@@ -1,6 +1,6 @@
 {
   "name": "omp-multi-auth",
-  "version": "1.4.3",
+  "version": "2.0.0",
   "type": "module",
   "description": "Multi-account OAuth login for omp (Oh My Pi) -- add and manage multiple accounts per provider from one place.",
   "keywords": [
@@ -24,7 +24,8 @@
   },
   "files": [
     "extensions",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "test": "node tests/run-all.mjs"
