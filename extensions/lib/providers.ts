@@ -384,11 +384,11 @@ export function getBaseProvider(providerName: string): string | undefined {
 // Model cloning
 // ==========================================================================
 
-export function cloneModels(originalProvider: string, index: number): ProviderModelConfig[] {
+export function cloneModels(originalProvider: string, tag: string): ProviderModelConfig[] {
 	const models = getModels(originalProvider);
 	return models.map((m) => ({
 		id: m.id,
-		name: `${m.name} (#${index})`,
+		name: `${m.name} (${tag})`,
 		api: SUB_TRANSPORT_CONFIG[originalProvider]?.customApiId ?? m.api,
 		reasoning: m.reasoning,
 		thinking: m.thinking,
@@ -408,34 +408,58 @@ export function cloneModels(originalProvider: string, index: number): ProviderMo
 // Register a single subscription as a provider
 // ==========================================================================
 
+// Usage views title each provider by its id, which only omp's built-in rule table
+// can rename, so an account label goes where they do show text: the account's
+// `orgName` (account lines: `email (orgName · plan)`) and the front of each limit
+// label (the /usage overview cards list only limit labels).
+function labelUsageReport(report: UsageReport, label: string): UsageReport {
+	return {
+		...report,
+		metadata: { ...report.metadata, orgName: label },
+		limits: report.limits.map(limit => ({ ...limit, label: `${label} · ${limit.label}` })),
+	};
+}
+
+// Every omp process shares the report cache, and one started before a label
+// change keeps writing reports without it: labelled reports key their rows apart.
+function labelledCacheVersion(base: UsageProvider, labels: string): number {
+	return (base.cacheVersion ?? 0) * 2 ** 32 + Bun.hash.crc32(labels);
+}
+
 // Built-in usage fetchers only accept their own provider id, so a sub would get no
 // usage report. Probe as the base provider and relabel the report as the sub. The
 // host caches, invalidates and retains the relabeled report under the sub's id.
-function subUsageProvider(baseProvider: string, name: string): UsageProvider | undefined {
+function subUsageProvider(baseProvider: string, name: string, label: string | undefined): UsageProvider | undefined {
 	const base = defaultUsageProvider(baseProvider);
 	if (!base) return undefined;
-	const asSub = (report: UsageReport | null): UsageReport | null =>
-		report && {
+	const asSub = (report: UsageReport | null): UsageReport | null => {
+		if (!report) return null;
+		const sub = {
 			...report,
 			provider: name,
 			limits: report.limits.map(limit => ({ ...limit, scope: { ...limit.scope, provider: name } })),
 		};
+		return label ? labelUsageReport(sub, label) : sub;
+	};
 	const { supports, parseRateLimitHeaders } = base;
 	return {
 		...base,
 		id: name,
+		...(label ? { cacheVersion: labelledCacheVersion(base, label) } : {}),
 		fetchUsage: async (params, ctx) => asSub(await base.fetchUsage({ ...params, provider: baseProvider }, ctx)),
 		supports: supports && (params => supports({ ...params, provider: baseProvider })),
 		parseRateLimitHeaders: parseRateLimitHeaders && ((...args) => asSub(parseRateLimitHeaders(...args))),
 	};
 }
 
-function registerCodexSub(pi: ExtensionAPI, name: string, index: number, oauth: ProviderOAuth): void {
+function registerCodexSub(pi: ExtensionAPI, entry: SubEntry, oauth: ProviderOAuth): void {
+	const name = subProviderName(entry);
+	const tag = entry.label || `#${entry.index}`;
 	pi.registerProvider(name, {
 		baseUrl: CODEX_BASE_URL,
 		api: "openai-codex-responses",
 		oauth,
-		usage: subUsageProvider("openai-codex", name),
+		usage: subUsageProvider("openai-codex", name, entry.label),
 		async fetchDynamicModels(accessToken) {
 			// OMP peeks at this provider's credential without refreshing it.
 			if (!accessToken) {
@@ -459,7 +483,7 @@ function registerCodexSub(pi: ExtensionAPI, name: string, index: number, oauth: 
 			// synthetic provider name. Do not add bundled IDs the account didn't list.
 			return result.models.map(spec => {
 				const model = buildModel(spec);
-				return { ...model, name: `${model.name} (#${index})`, input: model.input as ("text" | "image")[] };
+				return { ...model, name: `${model.name} (${tag})`, input: model.input as ("text" | "image")[] };
 			});
 		},
 	});
@@ -490,9 +514,11 @@ export function registerSub(pi: ExtensionAPI, entry: SubEntry): void {
 	const template = PROVIDER_TEMPLATES[entry.provider];
 	if (!template) return;
 	const name = subProviderName(entry);
-	const oauth = template.buildOAuth?.(entry.index);
+	const builtOAuth = template.buildOAuth?.(entry.index);
+	// The /login list shows this name.
+	const oauth = builtOAuth && entry.label ? { ...builtOAuth, name: `${entry.label} — ${builtOAuth.name}` } : builtOAuth;
 	if (entry.provider === "openai-codex" && oauth) {
-		registerCodexSub(pi, name, entry.index, oauth);
+		registerCodexSub(pi, entry, oauth);
 		return;
 	}
 	const transport = baseProviderTransport(entry.provider);
@@ -503,7 +529,7 @@ export function registerSub(pi: ExtensionAPI, entry: SubEntry): void {
 	const transportApi = SUB_TRANSPORT_CONFIG[entry.provider]?.customApiId;
 	const streamSimple = getSubscriptionStream(entry.provider, transport.baseUrl);
 	const baseUrl = transport.baseUrl ?? (builtinModels[0]?.baseUrl || "");
-	const models = cloneModels(entry.provider, entry.index);
+	const models = cloneModels(entry.provider, entry.label || `#${entry.index}`);
 
 	// Static `models` provide startup catalog for this subscription.
 	pi.registerProvider(name, {
@@ -512,7 +538,105 @@ export function registerSub(pi: ExtensionAPI, entry: SubEntry): void {
 		api: transportApi ?? builtinModels[0]?.api,
 		streamSimple,
 		oauth: oauth && modifyModels ? { ...oauth, modifyModels } : oauth,
-		usage: subUsageProvider(entry.provider, name),
+		usage: subUsageProvider(entry.provider, name, entry.label),
 		models,
 	});
+}
+
+// ==========================================================================
+// Labels on base-provider logins
+// ==========================================================================
+
+// A login of the base provider (`anthropic`) for the same account as a labelled
+// subscription (`anthropic-2`) shows that label in usage views too. Reports read
+// from rate-limit headers carry no credential, so only providers whose responses
+// name the account take part; others would lose the label on every response.
+const HEADER_ACCOUNT: Record<string, (headers: Record<string, string>) => { orgId?: string }> = {
+	anthropic: headers => ({ orgId: headers["anthropic-organization-id"] }),
+};
+
+interface LabelledAccount {
+	provider: string;
+	email?: string;
+	orgId?: string;
+	label: string;
+}
+
+/** Logins re-read after this, so a subscription signed in since shows up. */
+const LABELLED_ACCOUNTS_TTL_MS = 60_000;
+let labelledEntries: SubEntry[] = [];
+let labelledAccounts: LabelledAccount[] = [];
+let labelledAccountsRead: { at: number; done: Promise<void> } | undefined;
+/** Base providers whose usage this process overrides; one whose last label went keeps a label-free override. */
+const labelledBases = new Set<string>();
+
+function readLabelledAccounts(pi: ExtensionAPI): Promise<void> {
+	if (labelledAccountsRead && Date.now() - labelledAccountsRead.at < LABELLED_ACCOUNTS_TTL_MS) {
+		return labelledAccountsRead.done;
+	}
+	const entries = labelledEntries;
+	const done = (async () => {
+		const auth = await pi.pi.discoverAuthStorage();
+		try {
+			labelledAccounts = entries.flatMap(entry =>
+				auth.oauth.accounts(subProviderName(entry)).map(account => ({
+					provider: entry.provider,
+					email: account.email?.toLowerCase(),
+					orgId: account.orgId,
+					label: entry.label!,
+				})),
+			);
+		} finally {
+			auth.close();
+		}
+	})().catch(() => {});
+	labelledAccountsRead = { at: Date.now(), done };
+	return done;
+}
+
+/** Label of the subscription holding the same account: same organization when both name one, else same email. */
+function baseAccountLabel(provider: string, identity: { email?: string; orgId?: string }): string | undefined {
+	const email = identity.email?.toLowerCase();
+	return labelledAccounts.find(
+		account =>
+			account.provider === provider &&
+			(account.orgId && identity.orgId ? account.orgId === identity.orgId : !!email && account.email === email),
+	)?.label;
+}
+
+/** Override the usage reports of each base provider that has labelled subscriptions; call again when labels change. */
+export function registerBaseUsageLabels(pi: ExtensionAPI, entries: SubEntry[]): void {
+	labelledEntries = entries.filter(entry => entry.label && HEADER_ACCOUNT[entry.provider]);
+	labelledAccountsRead = undefined;
+	void readLabelledAccounts(pi);
+	for (const entry of labelledEntries) labelledBases.add(entry.provider);
+	for (const provider of labelledBases) {
+		const base = defaultUsageProvider(provider);
+		if (!base) continue;
+		const headerAccount = HEADER_ACCOUNT[provider]!;
+		const { parseRateLimitHeaders } = base;
+		const labels = labelledEntries
+			.filter(entry => entry.provider === provider)
+			.map(entry => `${entry.index}=${entry.label}`)
+			.join("\n");
+		pi.registerProvider(provider, {
+			usage: {
+				...base,
+				cacheVersion: labelledCacheVersion(base, labels),
+				fetchUsage: async (params, ctx) => {
+					const report = await base.fetchUsage(params, ctx);
+					await readLabelledAccounts(pi);
+					const label = report && baseAccountLabel(provider, params.credential);
+					return label ? labelUsageReport(report, label) : report;
+				},
+				parseRateLimitHeaders:
+					parseRateLimitHeaders &&
+					((headers, now, context) => {
+						const report = parseRateLimitHeaders(headers, now, context);
+						const label = report && baseAccountLabel(provider, headerAccount(headers));
+						return label ? labelUsageReport(report, label) : report;
+					}),
+			},
+		});
+	}
 }

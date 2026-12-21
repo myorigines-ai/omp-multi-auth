@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, AuthStora
 import type { Api, Model } from "@oh-my-pi/pi-ai";
 import { getAuthStorage, getModels, subProviderName, type MultiAuthConfig, type SubEntry } from "./core.ts";
 import { loadGlobalConfig, loadProjectConfig, saveGlobalConfig, parseEnvConfig, mergeConfigs, normalizeEntries, getSubscriptionSource, formatSubscriptionMeta, formatSubscriptionListLine, formatSubscriptionStatus } from "./config.ts";
-import { PROVIDER_TEMPLATES, SUPPORTED_PROVIDERS, getBaseProvider, subDisplayName, registerSub } from "./providers.ts";
+import { PROVIDER_TEMPLATES, SUPPORTED_PROVIDERS, getBaseProvider, subDisplayName, registerSub, registerBaseUsageLabels } from "./providers.ts";
 import { handleSubsLimits } from "./quota.ts";
 import { showWrappedSelect } from "./ui.ts";
 import type { SelectItem } from "@oh-my-pi/pi-tui";
@@ -132,6 +132,7 @@ export async function handleSubsSwitch(
 }
 
 export async function renameSubscriptionLabel(
+	pi: ExtensionAPI,
 	ctx: ExtensionCommandContext,
 	config: MultiAuthConfig,
 	entry: SubEntry,
@@ -150,6 +151,16 @@ export async function renameSubscriptionLabel(
 	if (nextName === previousName) {
 		ctx.ui.notify(`No changes for ${nextName}.`, "info");
 		return;
+	}
+
+	// Model names, the /login entry and usage rows carry the label: re-register to apply it now.
+	registerSub(pi, entry);
+	relabelBaseLogins(pi);
+	ctx.modelRegistry.refresh();
+	const current = ctx.model;
+	if (current?.provider === subProviderName(entry)) {
+		const relabeled = ctx.modelRegistry.find(current.provider, current.id);
+		if (relabeled) await pi.setModel(relabeled as Model<Api>);
 	}
 
 	ctx.ui.notify(`Updated ${previousName} -> ${nextName}`, "info");
@@ -178,8 +189,14 @@ export async function removeSubscriptionEntry(
 	);
 
 	saveGlobalConfig(config);
+	relabelBaseLogins(pi);
 	ctx.modelRegistry.refresh();
 	ctx.ui.notify(`Removed ${subDisplayName(entry)}`, "info");
+}
+
+/** Base-provider logins take the labels of the subscriptions sharing their account. */
+function relabelBaseLogins(pi: ExtensionAPI): void {
+	registerBaseUsageLabels(pi, normalizeEntries(mergeConfigs(loadGlobalConfig(), parseEnvConfig())));
 }
 export function loginSubscription(ctx: ExtensionCommandContext, entry: SubEntry): void {
 	const providerName = subProviderName(entry);
@@ -229,7 +246,7 @@ export async function showSubscriptionActions(
 	if (!action) return;
 
 	if (action === "rename") {
-		return renameSubscriptionLabel(ctx, config, entry);
+		return renameSubscriptionLabel(pi, ctx, config, entry);
 	}
 	if (action === "login") {
 		return loginSubscription(ctx, entry);
@@ -322,6 +339,7 @@ export async function handleSubsAdd(pi: ExtensionAPI, ctx: ExtensionCommandConte
 	saveGlobalConfig(config);
 
 	registerSub(pi, entry);
+	relabelBaseLogins(pi);
 	ctx.modelRegistry.refresh();
 
 	const loginNow = await ctx.ui.confirm(

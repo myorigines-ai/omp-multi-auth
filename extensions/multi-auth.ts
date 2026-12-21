@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { loadGlobalConfig, parseEnvConfig, mergeConfigs, normalizeEntries, loadEffectiveConfig, formatAllowedProviderSummary, getProjectScopedProviderNames, findSelectableModelForProvider, getProviderDisplayName } from "./lib/config.ts";
-import { registerSub } from "./lib/providers.ts";
+import { registerBaseUsageLabels, registerSub } from "./lib/providers.ts";
 import { handleSubsMenu, handleSubsList, handleSubsAdd, handleSubsRemove, handleSubsLogin, handleSubsLogout, handleSubsSwitch, handleSubsStatus } from "./lib/commands-subs.ts";
 import { handleSubsLimits, refreshQuotaStatusLine, invalidateStatusQuota } from "./lib/quota.ts";
 import { handlePresetActivate, handlePresetCreate, handlePresetList, handlePresetToggle, handlePresetRemove, handlePresetMenu } from "./lib/commands-preset.ts";
@@ -19,6 +19,7 @@ export default function multiSub(pi: ExtensionAPI) {
 	for (const entry of all) {
 		registerSub(pi, entry);
 	}
+	registerBaseUsageLabels(pi, all);
 
 	let projectRestrictionSwitchInFlight = false;
 	const enforceProjectRestriction = async (

@@ -6,14 +6,18 @@ Requires the latest omp release. Older omp versions are not supported; a daily C
 
 ## Install
 
+This fork shows account labels across omp (see [Labels](#labels)). Install it from GitHub; it replaces an installed `omp-multi-auth`, and your accounts and labels in `~/.omp/agent/multi-auth.json` stay as they are:
+
 ```bash
-omp install npm:omp-multi-auth
+omp plugin install git:github.com/myorigines-ai/omp-multi-auth
 ```
 
-Or install from GitHub:
+`omp plugin upgrade omp-multi-auth` pulls later changes. Restart open omp sessions afterwards.
+
+The original plugin installs with:
 
 ```bash
-omp install git:github.com/tuandinh0801/omp-multi-auth
+omp install npm:omp-multi-auth
 ```
 
 ## Features
@@ -25,6 +29,18 @@ omp install git:github.com/tuandinh0801/omp-multi-auth
 - Project affinity through `.omp/multi-auth.json` and `allowedSubs`
 - Labels for organizing accounts
 - Interactive TUI management
+
+## Labels
+
+Give an account a label when you add it (`/multi-auth add`) or later (`/multi-auth` → account → rename). The label shows:
+
+- in model names, so the status line reads `Opus 4.5 (work)` instead of `Opus 4.5 (#2)`;
+- in the `/login` list (`work — Anthropic #2`);
+- in usage: `/usage` and `omp usage` name the account `email (work · plan)` and start each quota row with `work ·`.
+
+A login of the base provider (`anthropic`) for the same Claude account as a labelled one (`anthropic-2`, same organization or email) shows that label in usage too, one row per account instead of the pool average.
+
+Usage views still title each card with the provider id (`anthropic-2`): omp names providers from a built-in table that plugins cannot extend.
 
 ## Commands
 
